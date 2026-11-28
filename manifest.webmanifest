@@ -1,0 +1,14 @@
+{
+  "name": "Schach-Trainer",
+  "short_name": "Schach",
+  "description": "Systematischer Schach-Trainer mit Coach und Partie-Analyse",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#141518",
+  "theme_color": "#141518",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
