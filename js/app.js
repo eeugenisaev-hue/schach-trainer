@@ -4,9 +4,12 @@ import { Board } from './board.js';
 import { SRS } from './srs.js';
 import { Engine } from './engine.js';
 import { analyzeGame, WEAKNESS } from './coach.js';
+import { cloudEnabled, initCloud, signInWithGoogle, signOutUser, loadState, saveState } from './cloud.js';
 
 SRS.load();
 const app = document.getElementById('app');
+let currentUser = null; // angemeldeter Cloud-Nutzer (oder null im lokalen Modus)
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const moduleOf = id => MODULES.find(m => m.items.includes(id));
 const trainableIn = ids => ids.filter(id => ITEMS[id] && ITEMS[id].type !== 'info');
@@ -60,7 +63,9 @@ function viewDashboard() {
       <div class="weaktitle">${esc(WEAKNESS[topW.cat].label)} <span class="muted small">· ${topW.count}x</span></div>
       <div class="muted small">Tippen für Schwächenprofil und gezielte Übungen →</div></a>` : ''}
     <h2>Lernpfad</h2>
-    <div class="grid">${mods}</div>`;
+    <div class="grid">${mods}</div>
+    ${currentUser ? `<div class="account">Angemeldet als ${esc(currentUser.email)} · <a href="#" id="signout">Abmelden</a> · <span class="muted small">Fortschritt wird synchronisiert</span></div>` : ''}`;
+  if (currentUser) { const so = document.getElementById('signout'); if (so) so.onclick = (e) => { e.preventDefault(); window.__signOut(); }; }
   setNav();
 }
 
@@ -399,4 +404,48 @@ function route() {
   return viewDashboard();
 }
 window.addEventListener('hashchange', route);
-route();
+
+// ---------------- Login-Gate & Cloud-Sync (nur wenn konfiguriert) ----------------
+function viewLogin(reason) {
+  app.innerHTML = `<div class="login">
+    <div class="login-mark">♞</div>
+    <h1>Schach-Trainer</h1>
+    <p class="muted">Melde dich mit Google an. Dein Fortschritt wird dann über alle deine Geräte synchronisiert.</p>
+    ${reason === 'denied' ? '<div class="bad-fb">Dieses Google-Konto hat keinen Zugang.</div>' : ''}
+    <button class="btn btn-big" id="glogin">Mit Google anmelden</button>
+    <p class="muted small" id="lmsg"></p></div>`;
+  document.getElementById('glogin').onclick = async () => {
+    document.getElementById('lmsg').textContent = 'Anmeldung läuft…';
+    try { await signInWithGoogle(); } catch (e) { document.getElementById('lmsg').textContent = 'Anmeldung fehlgeschlagen: ' + (e.message || e); }
+  };
+}
+
+async function onSignedIn(user) {
+  currentUser = user;
+  try {
+    const remote = await loadState(user.uid);
+    if (remote) SRS.adopt(remote);
+    else await saveState(user.uid, SRS.state); // erster Login: lokalen Stand hochladen
+  } catch (e) { /* offline: lokal weiterarbeiten */ }
+  SRS.cloudSave = debounce(() => { if (currentUser) saveState(currentUser.uid, SRS.state).catch(() => {}); }, 1500);
+  route();
+}
+
+export async function doSignOut() {
+  try { await signOutUser(); } catch {}
+  currentUser = null; SRS.cloudSave = null;
+}
+window.__signOut = doSignOut;
+
+function bootstrap() {
+  if (!cloudEnabled) { route(); return; } // lokaler Modus wie bisher
+  app.innerHTML = `<div class="login"><div class="login-mark">♞</div><p class="muted">Lade…</p></div>`;
+  initCloud((user, reason) => {
+    if (user) onSignedIn(user);
+    else { currentUser = null; SRS.cloudSave = null; viewLogin(reason); }
+  }).catch(() => { // Firebase nicht erreichbar -> lokaler Notbetrieb
+    cloudFailed = true; route();
+  });
+}
+let cloudFailed = false;
+bootstrap();

@@ -1,0 +1,6 @@
+# Netlify: statische Seite, kein Build. Der Trainer liegt direkt im Repo-Root.
+[build]
+  publish = "."
+  command = ""
+
+# Hash-Routing (#/...) braucht keine Redirects; alle Routen laufen über index.html.

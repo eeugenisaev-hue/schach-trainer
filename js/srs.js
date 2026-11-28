@@ -15,15 +15,29 @@ function addDays(iso, n) {
 export const SRS = {
   state: null,
 
-  load() {
-    try { this.state = JSON.parse(localStorage.getItem(KEY)); } catch { this.state = null; }
-    if (!this.state) this.state = { items: {}, stats: { solvedTotal: 0, attempts: 0, correct: 0, lastDate: null, streak: 0, best: 0 } };
+  cloudSave: null, // wird von app.js gesetzt, wenn Cloud-Sync aktiv ist (debounced)
+
+  _ensure() {
+    if (!this.state) this.state = { items: {}, stats: null };
+    if (!this.state.items) this.state.items = {};
     if (!this.state.stats) this.state.stats = { solvedTotal: 0, attempts: 0, correct: 0, lastDate: null, streak: 0, best: 0 };
     if (!this.state.weaknesses) this.state.weaknesses = {};   // { kategorie: anzahl }
     if (!this.state.games) this.state.games = [];             // Verlauf analysierter Partien
+  },
+  load() {
+    try { this.state = JSON.parse(localStorage.getItem(KEY)); } catch { this.state = null; }
+    this._ensure();
     return this;
   },
-  save() { localStorage.setItem(KEY, JSON.stringify(this.state)); },
+  // Stand aus der Cloud übernehmen (beim Login auf einem anderen Gerät).
+  adopt(remote) {
+    if (remote) { this.state = remote; this._ensure(); localStorage.setItem(KEY, JSON.stringify(this.state)); }
+    return this;
+  },
+  save() {
+    localStorage.setItem(KEY, JSON.stringify(this.state));
+    if (this.cloudSave) this.cloudSave();
+  },
 
   // Ergebnis einer Partie-Analyse übernehmen: Schwächen aufsummieren, Partie protokollieren.
   recordAnalysis(a) {
