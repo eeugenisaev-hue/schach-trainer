@@ -60,7 +60,9 @@ export class Board {
       if (p) {
         const span = document.createElement('span');
         span.className = 'piece piece-' + p.color;
-        span.textContent = GLYPH[p.type];
+        // U+FE0E (Text-Variationsselektor) erzwingt einfarbige Textdarstellung.
+        // Sonst rendert iOS-Safari z. B. den Bauern ♟ als farbiges Emoji und ignoriert die CSS-Farbe.
+        span.textContent = GLYPH[p.type] + '︎';
         cell.appendChild(span);
       }
     }
