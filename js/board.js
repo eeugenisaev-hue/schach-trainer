@@ -37,6 +37,8 @@ export class Board {
     this.squares = {};
     const ranks = this.orientation === 'white' ? [8, 7, 6, 5, 4, 3, 2, 1] : [1, 2, 3, 4, 5, 6, 7, 8];
     const files = this.orientation === 'white' ? FILES : [...FILES].reverse();
+    const bottomRank = ranks[ranks.length - 1]; // unterste sichtbare Reihe -> Spaltenbuchstaben
+    const leftFile = files[0];                   // linke Spalte -> Reihennummern
     for (const r of ranks) {
       for (const f of files) {
         const sq = f + r;
@@ -44,6 +46,8 @@ export class Board {
         const d = document.createElement('div');
         d.className = 'sq ' + (((fi + r) % 2 === 0) ? 'dark' : 'light');
         d.dataset.square = sq;
+        if (r === bottomRank) d.dataset.file = f;  // Koordinaten am Rand (a–h, 1–8)
+        if (f === leftFile) d.dataset.rank = r;
         d.addEventListener('click', () => this._clickSquare(sq));
         this.el.appendChild(d);
         this.squares[sq] = d;
@@ -56,6 +60,9 @@ export class Board {
       const cell = this.squares[sq];
       cell.classList.remove('sel', 'target', 'target-cap', 'good', 'bad');
       cell.innerHTML = '';
+      // Koordinaten-Beschriftung am Rand (bleibt bei jedem Neuzeichnen erhalten)
+      if (cell.dataset.file) { const c = document.createElement('span'); c.className = 'coord coord-file'; c.textContent = cell.dataset.file; cell.appendChild(c); }
+      if (cell.dataset.rank) { const c = document.createElement('span'); c.className = 'coord coord-rank'; c.textContent = cell.dataset.rank; cell.appendChild(c); }
       const p = this.game.get(sq);
       if (p) {
         const span = document.createElement('span');

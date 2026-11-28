@@ -23,7 +23,9 @@ function setNav() {
   const h = location.hash || '#/';
   document.querySelectorAll('.nav a').forEach(a => {
     const href = a.getAttribute('href');
-    a.classList.toggle('active', href === h || (h === '#/' && a.dataset.home));
+    // Wichtig: echten Boolean übergeben. toggle(cls, undefined) flippt sonst, statt zu entfernen.
+    const active = href === h || (h === '#/' && !!a.dataset.home);
+    a.classList.toggle('active', active);
   });
 }
 
