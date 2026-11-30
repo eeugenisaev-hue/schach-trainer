@@ -244,3 +244,8 @@ h2{font-size:.82rem;margin:2em 0 .7em;color:var(--muted);text-transform:uppercas
   .hero-btns .btn{flex:1;text-align:center}
   .wrap{padding:1.1rem .85rem 3rem}
 }
+.synccard{margin-top:1.8rem;display:flex;gap:1rem;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.synccard > div{flex:1 1 260px}
+.synccard .bad-fb{margin-top:.5rem}
+.account details{margin-top:.5rem}
+.account code{word-break:break-all;font-size:.75rem}

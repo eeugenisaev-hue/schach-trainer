@@ -29,10 +29,15 @@ export const SRS = {
     this._ensure();
     return this;
   },
-  // Stand aus der Cloud übernehmen (beim Login auf einem anderen Gerät).
-  adopt(remote) {
-    if (remote) { this.state = remote; this._ensure(); localStorage.setItem(KEY, JSON.stringify(this.state)); }
-    return this;
+  // Stand aus der Cloud mit dem lokalen zusammenführen (nie überschreiben).
+  // Gibt zurück, ob sich der lokale Stand dadurch geändert hat.
+  mergeIn(remote) {
+    if (!remote) return false;
+    const before = JSON.stringify(this.state);
+    this.state = mergeStates(this.state, remote);
+    const changed = JSON.stringify(this.state) !== before;
+    if (changed) localStorage.setItem(KEY, JSON.stringify(this.state));
+    return changed;
   },
   save() {
     localStorage.setItem(KEY, JSON.stringify(this.state));
@@ -42,7 +47,8 @@ export const SRS = {
   // Ergebnis einer Partie-Analyse übernehmen: Schwächen aufsummieren, Partie protokollieren.
   recordAnalysis(a) {
     for (const cat in a.tally) this.state.weaknesses[cat] = (this.state.weaknesses[cat] || 0) + a.tally[cat];
-    this.state.games.unshift({ date: today(), blunders: a.blunders, errors: a.errors, inacc: a.inacc, top: a.top, moves: a.humanMoves });
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    this.state.games.unshift({ id, date: today(), blunders: a.blunders, errors: a.errors, inacc: a.inacc, top: a.top, moves: a.humanMoves });
     this.state.games = this.state.games.slice(0, 50);
     this.save();
   },
@@ -122,3 +128,53 @@ export const SRS = {
     return { learned, total: trainableIds.length };
   },
 };
+
+// ---------------- Zusammenführen zweier Stände (Geräte-Sync) ----------------
+// Regel: Fortschritt geht nie verloren. Je Item gewinnt der Stand mit mehr Versuchen,
+// bei Gleichstand der mit späterer Fälligkeit. Zähler nehmen das Maximum,
+// Partien werden vereinigt (ohne Doppel). Reine Funktion, ändert a und b nicht.
+function itemScore(it) { return it ? (it.seen || 0) : -1; }
+function gameKey(g) {
+  return g.id || [g.date, g.blunders, g.errors, g.inacc, g.moves, JSON.stringify(g.top || null)].join('|');
+}
+export function mergeStates(a, b) {
+  a = a || {}; b = b || {};
+  const out = { ...b, ...a, items: {}, stats: {}, weaknesses: {}, games: [] }; // unbekannte Felder mitnehmen
+
+  const ia = a.items || {}, ib = b.items || {};
+  for (const id of new Set([...Object.keys(ia), ...Object.keys(ib)])) {
+    const x = ia[id], y = ib[id];
+    let win;
+    if (!x) win = y; else if (!y) win = x;
+    else if (itemScore(x) !== itemScore(y)) win = itemScore(x) > itemScore(y) ? x : y;
+    else win = (x.due || '') >= (y.due || '') ? x : y;
+    out.items[id] = { ...win };
+  }
+
+  const sa = a.stats || {}, sb = b.stats || {};
+  const sum = k => Object.values(out.items).reduce((n, it) => n + (it[k] || 0), 0);
+  const later = (sa.lastDate || '') >= (sb.lastDate || '') ? sa : sb;
+  const sameDay = (sa.lastDate || '') === (sb.lastDate || '');
+  out.stats = {
+    attempts: Math.max(sa.attempts || 0, sb.attempts || 0, sum('seen')),
+    correct: Math.max(sa.correct || 0, sb.correct || 0, sum('correct')),
+    solvedTotal: Math.max(sa.solvedTotal || 0, sb.solvedTotal || 0, sum('correct')),
+    lastDate: later.lastDate || null,
+    streak: sameDay ? Math.max(sa.streak || 0, sb.streak || 0) : (later.streak || 0),
+    best: 0,
+  };
+  out.stats.best = Math.max(sa.best || 0, sb.best || 0, out.stats.streak);
+
+  const wa = a.weaknesses || {}, wb = b.weaknesses || {};
+  for (const k of new Set([...Object.keys(wa), ...Object.keys(wb)])) out.weaknesses[k] = Math.max(wa[k] || 0, wb[k] || 0);
+
+  const seen = new Set();
+  for (const g of [...(a.games || []), ...(b.games || [])]) {
+    const k = gameKey(g);
+    if (seen.has(k)) continue;
+    seen.add(k); out.games.push({ ...g });
+  }
+  // Neueste zuerst (Datum absteigend, stabil), höchstens 50.
+  out.games = out.games.map((g, i) => [g, i]).sort((p, q) => (q[0].date || '').localeCompare(p[0].date || '') || p[1] - q[1]).map(p => p[0]).slice(0, 50);
+  return out;
+}

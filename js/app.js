@@ -4,7 +4,7 @@ import { Board } from './board.js';
 import { SRS } from './srs.js';
 import { Engine } from './engine.js';
 import { analyzeGame, WEAKNESS } from './coach.js';
-import { cloudEnabled, initCloud, signInWithGoogle, signOutUser, loadState, saveState } from './cloud.js';
+import { cloudEnabled, initCloud, signInWithGoogle, signOutUser, pull, push } from './cloud.js';
 
 SRS.load();
 const app = document.getElementById('app');
@@ -66,8 +66,8 @@ function viewDashboard() {
       <div class="muted small">Tippen für Schwächenprofil und gezielte Übungen →</div></a>` : ''}
     <h2>Lernpfad</h2>
     <div class="grid">${mods}</div>
-    ${currentUser ? `<div class="account">Angemeldet als ${esc(currentUser.email)} · <a href="#" id="signout">Abmelden</a> · <span class="muted small">Fortschritt wird synchronisiert</span></div>` : ''}`;
-  if (currentUser) { const so = document.getElementById('signout'); if (so) so.onclick = (e) => { e.preventDefault(); window.__signOut(); }; }
+    ${syncBox()}`;
+  wireSyncBox();
   setNav();
 }
 
@@ -407,47 +407,151 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
-// ---------------- Login-Gate & Cloud-Sync (nur wenn konfiguriert) ----------------
-function viewLogin(reason) {
-  app.innerHTML = `<div class="login">
-    <div class="login-mark">♞</div>
-    <h1>Schach-Trainer</h1>
-    <p class="muted">Melde dich mit Google an. Dein Fortschritt wird dann über alle deine Geräte synchronisiert.</p>
-    ${reason === 'denied' ? '<div class="bad-fb">Dieses Google-Konto hat keinen Zugang.</div>' : ''}
-    <button class="btn btn-big" id="glogin">Mit Google anmelden</button>
-    <p class="muted small" id="lmsg"></p></div>`;
-  document.getElementById('glogin').onclick = async () => {
-    document.getElementById('lmsg').textContent = 'Anmeldung läuft…';
-    try { await signInWithGoogle(); } catch (e) { document.getElementById('lmsg').textContent = 'Anmeldung fehlgeschlagen: ' + (e.message || e); }
-  };
+// ---------------- Geräte-Sync (Firebase), läuft im Hintergrund ----------------
+// Die App startet immer sofort aus dem lokalen Speicher und läuft offline weiter.
+// Ist man angemeldet, wird der Stand mit Firestore zusammengeführt (nie überschrieben).
+const LS_EXPORT = 'schachtrainer.exportKey';
+const sync = { ready: false, failed: false, status: 'aus', last: null, msg: '' };
+let exportKey = null;
+try { exportKey = localStorage.getItem(LS_EXPORT); } catch {}
+let syncRun = null, syncAgain = false, pushTimer = null;
+
+const fmtTime = d => d ? d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
+const STATUS_TEXT = {
+  aus: 'Sync aus', laeuft: 'synchronisiere…', ok: 'synchronisiert', offline: 'offline, wird nachgeholt', fehler: 'Sync-Fehler',
+};
+function statusLine() {
+  return STATUS_TEXT[sync.status] + (sync.status === 'ok' && sync.last ? ' · ' + fmtTime(sync.last) : '');
+}
+function setSync(status, msg = '') {
+  sync.status = status; sync.msg = msg;
+  const foot = document.querySelector('.foot');
+  if (foot) foot.textContent = currentUser ? `Dein persönlicher Schach-Trainer · ${statusLine()}` : 'Dein persönlicher Schach-Trainer';
+  const el = document.getElementById('syncstat'); if (el) el.textContent = statusLine();
 }
 
-async function onSignedIn(user) {
-  currentUser = user;
-  try {
-    const remote = await loadState(user.uid);
-    if (remote) SRS.adopt(remote);
-    else await saveState(user.uid, SRS.state); // erster Login: lokalen Stand hochladen
-  } catch (e) { /* offline: lokal weiterarbeiten */ }
-  SRS.cloudSave = debounce(() => { if (currentUser) saveState(currentUser.uid, SRS.state).catch(() => {}); }, 1500);
-  route();
+// Lesbare Zusammenfassung für den Vault (das Portal schreibt sie nach "08 System/Portal/Schach-Trainer.md").
+function exportMarkdown(st) {
+  const s = st.stats || {};
+  const acc = s.attempts ? Math.round(100 * s.correct / s.attempts) : 0;
+  const stand = new Date().toLocaleString('sv-SE', { timeZone: 'Europe/Berlin' }).slice(0, 16);
+  const learned = ids => ids.filter(id => st.items[id] && st.items[id].box >= 3).length;
+  const L = ['---', 'tags: [system, portal]', 'quelle: Schach-Trainer', `stand: ${stand}`, '---', '',
+    '# Schach-Trainer', '',
+    'Lernfortschritt aus dem [[Schach-Trainer (Technik)|Schach-Trainer]], vom Portal nachts aus Firebase geholt. Projekt: [[Privat - Schach lernen]].', '',
+    '## Überblick', '',
+    `- Streak: ${s.streak || 0} Tage (Bestwert ${s.best || 0}), zuletzt trainiert: ${s.lastDate || 'noch nie'}`,
+    `- Gelöst: ${s.solvedTotal || 0} von ${s.attempts || 0} Versuchen (${acc} %)`,
+    `- Gelernt (Box 3 und höher): ${learned(TRAINABLE)} von ${TRAINABLE.length}`,
+    `- Analysierte Partien: ${(st.games || []).length}`, '',
+    '## Lernpfad', ''];
+  MODULES.forEach((m, i) => { const ids = trainableIn(m.items); L.push(`- ${i + 1}. ${m.title}: ${learned(ids)} von ${ids.length}`); });
+  const prof = Object.entries(st.weaknesses || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  L.push('', '## Schwächen laut Coach', '');
+  if (prof.length) prof.forEach(([c, n]) => L.push(`- ${WEAKNESS[c] ? WEAKNESS[c].label : c}: ${n}x`));
+  else L.push('- noch keine Partie analysiert');
+  const games = (st.games || []).slice(0, 10);
+  if (games.length) {
+    L.push('', '## Letzte Partien', '');
+    games.forEach(g => L.push(`- ${g.date}: ${g.moves} Züge, ${g.blunders} Blunder, ${g.errors} Fehler, ${g.inacc} Ungenauigkeiten`));
+  }
+  return L.join('\n') + '\n';
+}
+
+// Nur Übersichtsseiten neu zeichnen, nie mitten in einer Übung oder Partie.
+function refreshIfIdle() {
+  const h = location.hash.replace(/^#/, '');
+  if (h === '' || h === '/' || h === '/lernpfad' || h === '/coach' || h.startsWith('/modul/')) {
+    const y = window.scrollY; route(); window.scrollTo(0, y);
+  }
+}
+
+async function runSync() {
+  if (!currentUser) return;
+  if (syncRun) { syncAgain = true; return syncRun; }
+  syncRun = (async () => {
+    do {
+      syncAgain = false;
+      setSync('laeuft');
+      try {
+        const uid = currentUser.uid;
+        const remote = await pull(uid);
+        if (remote.exportKey && remote.exportKey !== exportKey) {
+          exportKey = remote.exportKey; try { localStorage.setItem(LS_EXPORT, exportKey); } catch {}
+        }
+        if (SRS.mergeIn(remote.state)) refreshIfIdle();
+        if (!remote.exportKey || JSON.stringify(SRS.state) !== JSON.stringify(remote.state)) {
+          exportKey = await push(uid, SRS.state, exportKey, exportMarkdown(SRS.state));
+          try { localStorage.setItem(LS_EXPORT, exportKey); } catch {}
+        }
+        sync.last = new Date();
+        setSync('ok');
+      } catch (e) {
+        const code = String(e && (e.code || e.message) || e);
+        console.warn('Sync:', e);
+        if (/permission-denied/.test(code)) { setSync('fehler', 'Dieses Google-Konto hat keinen Zugang.'); await doSignOut(); refreshIfIdle(); break; }
+        setSync(navigator.onLine === false || /offline|unavailable|network|failed-precondition/i.test(code) ? 'offline' : 'fehler', code);
+      }
+    } while (syncAgain);
+    syncRun = null;
+  })();
+  return syncRun;
+}
+function schedulePush() { clearTimeout(pushTimer); pushTimer = setTimeout(() => { pushTimer = null; runSync(); }, 2000); }
+function flushPush() { if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; runSync(); } }
+
+document.addEventListener('visibilitychange', () => {
+  if (!currentUser) return;
+  if (document.visibilityState === 'hidden') flushPush(); else runSync();
+});
+window.addEventListener('online', () => { if (currentUser) runSync(); });
+
+function syncBox() {
+  if (!cloudEnabled) return '';
+  if (sync.failed) return `<div class="account muted small">Geräte-Sync gerade nicht erreichbar. Dein Fortschritt bleibt auf diesem Gerät gespeichert.</div>`;
+  if (!sync.ready) return `<div class="account muted small">Geräte-Sync wird geladen…</div>`;
+  if (!currentUser) return `<div class="card synccard">
+      <div><b>Fortschritt auf allen Geräten</b>
+      <div class="muted small">Einmal mit Google anmelden, dann ist dein Stand auf Handy und Rechner gleich und gesichert. Bisheriger Fortschritt auf diesem Gerät bleibt erhalten.</div>
+      ${sync.msg ? `<div class="bad-fb small">${esc(sync.msg)}</div>` : ''}</div>
+      <button class="btn" id="glogin">Mit Google anmelden</button></div>`;
+  return `<div class="account">Angemeldet als ${esc(currentUser.email)} · <span id="syncstat">${statusLine()}</span> · <a href="#" id="signout">Abmelden</a>
+    ${exportKey ? `<details class="small muted"><summary>Sicherung fürs Portal</summary>Schlüssel für die nächtliche Sicherung (Netlify-Variable SCHACH_EXPORT_KEY): <code id="expkey">${esc(exportKey)}</code> <a href="#" id="copykey">kopieren</a></details>` : ''}</div>`;
+}
+function wireSyncBox() {
+  const gl = document.getElementById('glogin');
+  if (gl) gl.onclick = async () => {
+    gl.disabled = true; gl.textContent = 'Anmeldung läuft…';
+    try { await signInWithGoogle(); }
+    catch (e) { sync.msg = 'Anmeldung fehlgeschlagen: ' + (e.code || e.message || e); gl.disabled = false; refreshIfIdle(); }
+  };
+  const so = document.getElementById('signout');
+  if (so) so.onclick = async (e) => { e.preventDefault(); await doSignOut(); refreshIfIdle(); };
+  const ck = document.getElementById('copykey');
+  if (ck) ck.onclick = async (e) => { e.preventDefault(); try { await navigator.clipboard.writeText(exportKey); ck.textContent = 'kopiert'; } catch { ck.textContent = 'bitte markieren und kopieren'; } };
 }
 
 export async function doSignOut() {
   try { await signOutUser(); } catch {}
-  currentUser = null; SRS.cloudSave = null;
+  currentUser = null; SRS.cloudSave = null; setSync('aus');
 }
-window.__signOut = doSignOut;
 
 function bootstrap() {
-  if (!cloudEnabled) { route(); return; } // lokaler Modus wie bisher
-  app.innerHTML = `<div class="login"><div class="login-mark">♞</div><p class="muted">Lade…</p></div>`;
-  initCloud((user, reason) => {
-    if (user) onSignedIn(user);
-    else { currentUser = null; SRS.cloudSave = null; viewLogin(reason); }
-  }).catch(() => { // Firebase nicht erreichbar -> lokaler Notbetrieb
-    cloudFailed = true; route();
-  });
+  route(); // sofort aus dem lokalen Speicher, egal ob online
+  if (!cloudEnabled) return;
+  initCloud((user) => {
+    sync.ready = true;
+    if (user) {
+      currentUser = user; SRS.cloudSave = schedulePush; sync.msg = '';
+      refreshIfIdle(); runSync();
+    } else {
+      currentUser = null; SRS.cloudSave = null; setSync('aus'); refreshIfIdle();
+    }
+  }).catch((e) => { console.warn('Firebase nicht erreichbar:', e); sync.failed = true; refreshIfIdle(); });
 }
-let cloudFailed = false;
 bootstrap();
+
+// Offline-Fähigkeit: Service Worker hält die App-Dateien vor.
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
